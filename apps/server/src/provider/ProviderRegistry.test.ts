@@ -989,6 +989,91 @@ it.layer(
       );
     });
 
+    it("only drops missing Claude models after a direct gateway listing", () => {
+      const pendingProvider = {
+        instanceId: ProviderInstanceId.make("claudeAgent"),
+        driver: ProviderDriverKind.make("claudeAgent"),
+        status: "warning",
+        enabled: true,
+        installed: false,
+        auth: { status: "unknown" },
+        checkedAt: "2026-04-14T00:00:00.000Z",
+        version: null,
+        models: [
+          { slug: "claude-old", name: "Old", isCustom: false, capabilities: null },
+          { slug: "claude-next", name: "Next", isCustom: false, capabilities: null },
+          { slug: "claude-removed", name: "Removed", isCustom: false, capabilities: null },
+        ],
+        slashCommands: [],
+        skills: [],
+      } as const satisfies ServerProvider;
+      const probedProvider = {
+        ...pendingProvider,
+        status: "ready",
+        installed: true,
+        auth: { status: "authenticated" },
+        version: "1.0.0",
+        modelsIncomplete: true,
+        models: [pendingProvider.models[0]],
+        updateRequiredModels: [{ slug: "claude-next", name: "Next", minVersion: "1.1.0" }],
+      } satisfies ServerProvider;
+
+      assert.deepStrictEqual(
+        ProviderRegistry.mergeProviderSnapshot(pendingProvider, probedProvider).models,
+        [pendingProvider.models[0], pendingProvider.models[2]],
+      );
+      assert.deepStrictEqual(
+        ProviderRegistry.mergeProviderSnapshot(pendingProvider, {
+          ...probedProvider,
+          modelsAuthoritative: true,
+        }).models,
+        [...probedProvider.models],
+      );
+      assert.deepStrictEqual(
+        ProviderRegistry.mergeProviderSnapshot(pendingProvider, {
+          ...probedProvider,
+          status: "warning",
+          modelsAuthoritative: true,
+        }).models,
+        [...probedProvider.models],
+      );
+    });
+
+    it("does not bring back models on a sub-provider that is now unavailable", () => {
+      const subProviderModel = (slug: string, subProvider: string) => ({
+        slug,
+        name: slug,
+        subProvider,
+        isCustom: false,
+        capabilities: null,
+      });
+      const previousProvider = {
+        instanceId: ProviderInstanceId.make("fx"),
+        driver: ProviderDriverKind.make("fx"),
+        status: "ready",
+        enabled: true,
+        installed: true,
+        auth: { status: "authenticated" },
+        checkedAt: "2026-04-14T00:00:00.000Z",
+        version: "0.0.17",
+        models: [subProviderModel("gateway:a", "Gateway"), subProviderModel("codex:b", "Codex")],
+        subProviders: [{ name: "Gateway" }, { name: "Codex" }],
+        slashCommands: [],
+        skills: [],
+      } as const satisfies ServerProvider;
+      const refreshedProvider = {
+        ...previousProvider,
+        status: "warning",
+        models: [],
+        subProviders: [{ name: "Gateway" }, { name: "Codex", unavailableReason: "Signed out." }],
+      } satisfies ServerProvider;
+
+      assert.deepStrictEqual(
+        ProviderRegistry.mergeProviderSnapshot(previousProvider, refreshedProvider).models,
+        [previousProvider.models[0]],
+      );
+    });
+
     it("retains ACP Registry models while discovery has not completed", () => {
       const previousProvider = {
         instanceId: ProviderInstanceId.make("acpRegistry_codex"),
