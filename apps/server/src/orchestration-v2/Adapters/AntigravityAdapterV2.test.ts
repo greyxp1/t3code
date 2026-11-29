@@ -1646,6 +1646,7 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
   /**
    * agy 1.5.11 answers a steered prompt once the next one arrives, which runs to `releaseSteer`.
    * With `steerResponse`, the first steer answers with it and leaves the steered prompt open.
+   * With `cancelHangs`, `session/cancel` never returns, as when the agent ignores it.
    */
   steering?: {
     readonly agentVersion: string;
@@ -1654,6 +1655,7 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
       EffectAcpSchema.PromptResponse,
       EffectAcpErrors.AcpError
     >;
+    readonly cancelHangs?: boolean;
   },
   options?: {
     readonly profileDirectory?: string;
@@ -1727,7 +1729,7 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
           ...runtime,
           cancel: Effect.sync(() => {
             cancels += 1;
-          }),
+          }).pipe(Effect.andThen(steering?.cancelHangs === true ? Effect.never : Effect.void)),
           handleSessionUpdate: (handler) =>
             Effect.sync(() => {
               sessionUpdate = handler;
@@ -2867,6 +2869,8 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
         agentVersion: "1.5.11",
         holdsFirstPrompt: true,
         steerResponse,
+        // The turn must end even while the agent has not confirmed the cancel.
+        cancelHangs: true,
       });
       yield* opened.startTurn(1, false);
       const started = yield* opened.until(

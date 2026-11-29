@@ -10804,8 +10804,13 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                     yield* cancelPendingRuntimeRequests({ stopMcpCalls: promptStillOpen }).pipe(
                       Effect.ignore,
                     );
+                    // Forked: a timed-out cancel retires the runtime, whose termination callback
+                    // waits for this callback's permit. It still takes the dispatch permit first.
                     if (promptStillOpen) {
-                      yield* runtime.cancel.pipe(Effect.catchCause(() => requireRuntimeRestart));
+                      yield* runtime.cancel.pipe(
+                        Effect.catchCause(() => requireRuntimeRestart),
+                        Effect.forkIn(sessionScope, { startImmediately: true }),
+                      );
                     }
                   }
                   yield* finalizeTurn(
