@@ -58,6 +58,8 @@ if (
     const { run } = await import("@effect/platform-node-shared/NodeChildProcessProxy");
     run();
   } else {
+    // Keep launcher argv intact for boot-service detection through ps on macOS.
+    process.title = "t3code";
     const { runCliCommand } = await loadCliMain();
     await runCliCommand();
   }
