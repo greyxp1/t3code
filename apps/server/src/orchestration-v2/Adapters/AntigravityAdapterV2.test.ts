@@ -1646,7 +1646,8 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
   /**
    * agy 1.5.11 answers a steered prompt once the next one arrives, which runs to `releaseSteer`.
    * With `steerResponse`, the first steer answers with it and leaves the steered prompt open.
-   * With `cancelHangs`, `session/cancel` never returns, as when the agent ignores it.
+   * With `cancelTimesOut`, `session/cancel` goes unanswered: like the runtime's cancel timeout, it
+   * retires the runtime through `onTermination` and fails.
    */
   steering?: {
     readonly agentVersion: string;
@@ -1655,7 +1656,7 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
       EffectAcpSchema.PromptResponse,
       EffectAcpErrors.AcpError
     >;
-    readonly cancelHangs?: boolean;
+    readonly cancelTimesOut?: boolean;
   },
   options?: {
     readonly profileDirectory?: string;
@@ -1697,6 +1698,7 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
   }> = [];
   const steered = yield* Deferred.make<void>();
   const releaseSteer = yield* Deferred.make<void>();
+  const cancelTimedOut = yield* Deferred.make<void>();
   let terminate: AntigravityAdapterV2RuntimeInput["onTermination"];
   const usage = { sessionUpdate: "usage_update", used: 9000, size: 1048576 } as const;
   const offers: Array<ProviderContinuationRequests.ProviderContinuationRequest> = [];
@@ -1727,9 +1729,18 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
         Effect.provideService(SecureRandom.SecureRandom, crypto),
         Effect.map((runtime): RuntimeService => ({
           ...runtime,
-          cancel: Effect.sync(() => {
+          cancel: Effect.gen(function* () {
             cancels += 1;
-          }).pipe(Effect.andThen(steering?.cancelHangs === true ? Effect.never : Effect.void)),
+            if (steering?.cancelTimesOut !== true) return;
+            const error = new EffectAcpErrors.AcpTransportError({
+              method: "session/cancel",
+              detail: "The ACP agent did not finish cancellation. Its process was stopped.",
+              cause: undefined,
+            });
+            yield* terminate?.(error) ?? Effect.void;
+            yield* Deferred.succeed(cancelTimedOut, undefined);
+            return yield* error;
+          }),
           handleSessionUpdate: (handler) =>
             Effect.sync(() => {
               sessionUpdate = handler;
@@ -1923,6 +1934,8 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
     cancels: () => cancels,
     prompts,
     releaseSteer: Deferred.succeed(releaseSteer, undefined),
+    /** Resolves once a timed-out cancel's termination callback has run. */
+    cancelTimedOut: Deferred.await(cancelTimedOut),
     runtimeDies: Effect.suspend(
       () =>
         terminate?.(
@@ -2869,8 +2882,8 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
         agentVersion: "1.5.11",
         holdsFirstPrompt: true,
         steerResponse,
-        // The turn must end even while the agent has not confirmed the cancel.
-        cancelHangs: true,
+        // The turn must end, and the runtime retire, when the agent never confirms the cancel.
+        cancelTimesOut: true,
       });
       yield* opened.startTurn(1, false);
       const started = yield* opened.until(
@@ -2907,6 +2920,7 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
       );
       assert.deepEqual(yield* Fiber.join(question), { outcome: { outcome: "cancelled" } });
       assert.equal(opened.cancels(), 1, "the steered prompt must not stay open");
+      yield* opened.cancelTimedOut;
 
       yield* opened.startTurn(2, false);
       yield* opened.send({
